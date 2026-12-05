@@ -1,0 +1,25 @@
+{
+	"schemaVersion": 1,
+	"id": "pvpinsight_companion",
+	"version": "${version}",
+	"name": "PvPInsight Companion",
+	"description": "Explains your PvPInsight fights in plain words and helps you pick what to practise next.",
+	"authors": ["h.azard"],
+	"license": "ARR",
+	"icon": "assets/pvpinsight_companion/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"preLaunch": ["dev.pvpinsight.companion.PreLaunch"],
+		"client": ["dev.pvpinsight.companion.Companion"],
+		"modmenu": ["dev.pvpinsight.companion.ModMenuIntegration"]
+	},
+	"mixins": ["pvpinsight_companion.mixins.json"],
+	"depends": {
+		"fabricloader": ">=${min_loader}",
+		"minecraft": "${mc_range}",
+		"java": ">=${java}",
+		"fabric-api": "*"
+	},
+	"recommends": { "simplecore_fabric_bridge": "*" },
+	"suggests": { "modmenu": "*" }
+}

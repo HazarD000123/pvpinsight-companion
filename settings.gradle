@@ -1,0 +1,15 @@
+pluginManagement {
+	repositories {
+		maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+		mavenCentral()
+		gradlePluginPortal()
+	}
+}
+
+rootProject.name = 'pvpinsight-companion'
+
+// One subproject per Minecraft version range; all share the source tree in src/.
+file('versions').eachDir { dir ->
+	include ":${dir.name}"
+	project(":${dir.name}").projectDir = dir
+}

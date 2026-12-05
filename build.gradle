@@ -1,0 +1,184 @@
+plugins {
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}" apply false
+	id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+}
+
+/** Compares dotted versions numerically, e.g. 1.21.10 > 1.21.9 and 26.1 > 1.21.11. */
+static int compareVersions(String a, String b) {
+	def pa = a.tokenize('.')*.toInteger(), pb = b.tokenize('.')*.toInteger()
+	for (int i = 0; i < Math.max(pa.size(), pb.size()); i++) {
+		int x = i < pa.size() ? pa[i] : 0, y = i < pb.size() ? pb[i] : 0
+		if (x != y) return x <=> y
+	}
+	return 0
+}
+
+/** Evaluates a directive condition like "MC >= 1.21.6 && MC < 1.21.9". */
+static boolean evalCondition(String condition, String mc) {
+	return condition.split('&&').every { part ->
+		def m = part.trim() =~ /^MC\s*(>=|<=|==|!=|>|<)\s*([\d.]+)$/
+		if (!m.matches()) throw new GradleException("Bad preprocessor condition: ${part}")
+		int c = compareVersions(mc, m.group(2))
+		switch (m.group(1)) {
+			case '>=': return c >= 0
+			case '<=': return c <= 0
+			case '==': return c == 0
+			case '!=': return c != 0
+			case '>': return c > 0
+			case '<': return c < 0
+		}
+	}
+}
+
+/**
+ * Renames that apply to every active line for a version range, so simple API renames don't need
+ * //#if blocks. Applied after branch selection.
+ */
+static List<List> swapRules() { [
+	['MC < 1.21.11', /\bIdentifier\b/, 'ResourceLocation'],
+	['MC < 1.21.11', /\bnet\.minecraft\.util\.Util\b/, 'net.minecraft.Util'],
+	['MC >= 26.1', /public void render\(GuiGraphics /, 'public void extractRenderState(GuiGraphics '],
+	['MC >= 26.1', /public void renderBackground\(GuiGraphics /, 'public void extractBackground(GuiGraphics '],
+	['MC >= 26.1', /\bGuiGraphics\b/, 'GuiGraphicsExtractor'],
+	['MC >= 26.1', /net\.minecraft\.client\.gui\.render\.state\./, 'net.minecraft.client.renderer.state.gui.'],
+	['MC >= 26.1', /\.submitGuiElement\(/, '.addGuiElement('],
+	['MC >= 26.1', /\bg\.drawString\(/, 'g.text('],
+	['MC >= 26.1', /\brenderEntityInInventoryFollowsMouse\(/, 'extractEntityInInventoryFollowsMouse('],
+	['MC >= 26.1', /keybinding\.v1\.KeyBindingHelper/, 'keymapping.v1.KeyMappingHelper'],
+	['MC >= 26.1', /KeyBindingHelper\.registerKeyBinding\(/, 'KeyMappingHelper.registerKeyMapping('],
+	['MC >= 26.2', /\b(mc|minecraft|Minecraft\.getInstance\(\))\.screen\b(?!\s*\()/, '$1.gui.screen()'],
+	['MC >= 26.2', /\.getOverlay\(\)/, '.gui.overlay()'],
+	['MC >= 26.2', /\.getMainRenderTarget\(\)/, '.gameRenderer.mainRenderTarget()'],
+	['MC >= 26.2', /\b(mc|minecraft|Minecraft\.getInstance\(\))\.setScreen\(/, '$1.gui.setScreen('],
+	['MC >= 26.1', /KeyBindingHelper\.getBoundKeyOf\(/, 'KeyMappingHelper.getBoundKeyOf('],
+] }
+
+/**
+ * Keeps only the lines whose //#if / //#elif / //#else branch matches this Minecraft version.
+ * Dropped lines become blank so compiler line numbers still match the shared source.
+ */
+static String preprocess(String text, String mc, String fileName) {
+	def swaps = swapRules().findAll { evalCondition(it[0], mc) }
+	def out = new StringBuilder()
+	def stack = [] // each entry: [active, anyBranchTaken, parentActive]
+	text.eachLine { line ->
+		def t = line.trim()
+		boolean active = stack.isEmpty() || stack[-1][0]
+		if (t.startsWith('//#if ')) {
+			boolean cond = active && evalCondition(t.substring(6), mc)
+			stack << [cond, cond, active]
+			out << '\n'
+		} else if (t.startsWith('//#elif ')) {
+			def top = stack[-1]
+			boolean cond = top[2] && !top[1] && evalCondition(t.substring(8), mc)
+			stack[-1] = [cond, top[1] || cond, top[2]]
+			out << '\n'
+		} else if (t == '//#else') {
+			def top = stack[-1]
+			stack[-1] = [top[2] && !top[1], true, top[2]]
+			out << '\n'
+		} else if (t == '//#endif') {
+			stack.removeLast()
+			out << '\n'
+		} else {
+			if (active) {
+				def l = line
+				swaps.each { l = l.replaceAll(it[1], it[2]) }
+				out << l
+			}
+			out << '\n'
+		}
+	}
+	if (!stack.isEmpty()) throw new GradleException("Unclosed //#if in ${fileName}")
+	return out.toString()
+}
+
+subprojects {
+	def mc = project.minecraft_version
+	boolean remap = project.loom_type == 'remap'
+	apply plugin: remap ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+
+	version = rootProject.mod_version
+	group = rootProject.maven_group
+
+	def sharedJava = rootProject.file('src/main/java')
+	def generated = layout.buildDirectory.dir('preprocessed/java')
+
+	def preprocessSources = tasks.register('preprocessSources') {
+		inputs.dir(sharedJava)
+		inputs.file(rootProject.file('build.gradle'))
+		inputs.property('mc', mc)
+		outputs.dir(generated)
+		doLast {
+			def outDir = generated.get().asFile
+			outDir.deleteDir()
+			sharedJava.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+				if (!f.name.endsWith('.java')) return
+				def rel = sharedJava.toPath().relativize(f.toPath()).toString()
+				def target = new File(outDir, rel)
+				target.parentFile.mkdirs()
+				target.text = preprocess(f.text, mc, rel)
+			}
+		}
+	}
+
+	sourceSets {
+		// Mod Menu's API, compiled against but never shipped (Mod Menu provides it at runtime).
+		stubs { java.srcDir(rootProject.file('src/stubs/java')) }
+		main {
+			java.srcDirs = [generated]
+			resources.srcDirs = [rootProject.file('src/main/resources')]
+			compileClasspath += stubs.output
+		}
+		test { java.srcDirs = [rootProject.file('src/test/java')] }
+	}
+	tasks.named('compileJava') { dependsOn preprocessSources }
+
+	repositories { mavenCentral() }
+	dependencies {
+		minecraft "com.mojang:minecraft:${mc}"
+		if (remap) {
+			mappings loom.officialMojangMappings()
+			modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+			modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+			// Test runs beside the real mod only; never bundled.
+			if (rootProject.hasProperty('pvpinsight')) modLocalRuntime files(rootProject.property('pvpinsight').tokenize(','))
+		} else {
+			implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+			implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+			if (rootProject.hasProperty('pvpinsight')) runtimeOnly files(rootProject.property('pvpinsight').tokenize(','))
+		}
+		testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+		testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	}
+	sourceSets.stubs.compileClasspath += configurations.compileClasspath
+
+	processResources {
+		def props = [version: rootProject.mod_version, mc_range: project.mc_range, java: project.java_release, min_loader: project.min_loader]
+		inputs.properties(props)
+		filesMatching('fabric.mod.json') { expand(props) }
+	}
+
+	int release = project.java_release.toInteger()
+	tasks.withType(JavaCompile).configureEach { it.options.release = release; it.options.encoding = 'UTF-8' }
+	java {
+		sourceCompatibility = JavaVersion.toVersion(release)
+		targetCompatibility = JavaVersion.toVersion(release)
+	}
+
+	test {
+		useJUnitPlatform()
+		testLogging { showStandardStreams = true }
+		systemProperty 'java.awt.headless', 'true' // as in the game
+		// Optional: -PgameDir=<instance> also parses that instance's real fights.
+		if (rootProject.hasProperty('gameDir')) systemProperty 'companion.gameDir', rootProject.property('gameDir')
+	}
+
+	def finalJar = remap ? tasks.named('remapJar') : tasks.named('jar')
+	finalJar.configure { archiveFileName = "PvPInsight-Companion-${rootProject.mod_version}+mc${project.name}.jar" }
+	def dist = tasks.register('dist', Copy) {
+		from(finalJar)
+		into(rootProject.layout.projectDirectory.dir('dist'))
+	}
+	tasks.named('build') { finalizedBy dist }
+}

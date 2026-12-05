@@ -1,0 +1,1 @@
+{"required":true,"package":"dev.pvpinsight.companion.mixin","compatibilityLevel":"JAVA_21","client":["SmoothAimMixin","PanelsEventMixin","PanelsHudMixin"],"injectors":{"defaultRequire":1}}

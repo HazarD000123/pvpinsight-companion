@@ -1,0 +1,7 @@
+build/
+.gradle/
+run/
+run-server/
+dist/
+.DS_Store
+plan.txt
